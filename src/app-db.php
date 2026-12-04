@@ -92,7 +92,105 @@ function owner($title, $user) {
     return $recipe;
 }
 
-function saveRecipeForm($form, $user, $edit = false) {
+function uploadedPhoto($file) {
+    if (!$file || $file['error'] === UPLOAD_ERR_NO_FILE) {
+        return null;
+    }
+
+    $maxSize = 5 * 1024 * 1024;
+
+    if (
+        $file['error'] !== UPLOAD_ERR_OK ||
+        $file['size'] > $maxSize ||
+        !is_uploaded_file($file['tmp_name'])
+    ) {
+        throw new DomainException(
+            'Choose an image smaller than 5 MB.'
+        );
+    }
+
+    $bytes = file_get_contents($file['tmp_name']);
+
+    if ($bytes === false || strlen($bytes) > $maxSize) {
+        throw new DomainException('Unable to read the image.');
+    }
+
+    $imageInfo = @getimagesizefromstring($bytes);
+    $allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+
+    if (
+        !$imageInfo ||
+        !in_array($imageInfo['mime'], $allowedTypes, true)
+    ) {
+        throw new DomainException(
+            'Upload a valid JPG, PNG or WebP file.'
+        );
+    }
+
+    return 'data:' . $imageInfo['mime'] . ';base64,'
+        . base64_encode($bytes);
+}
+
+function validatePhotoValue($photo) {
+    if ($photo === '') {
+        return;
+    }
+
+    if (str_starts_with($photo, 'data:image/')) {
+        $maxSize = 5 * 1024 * 1024;
+
+        if (strlen($photo) > 4 * ceil($maxSize / 3) + 30) {
+            throw new DomainException('Image must be smaller than 5 MB.');
+        }
+
+        $parts = explode(',', $photo, 2);
+
+        $allowedPrefixes = [
+            'data:image/jpeg;base64',
+            'data:image/png;base64',
+            'data:image/webp;base64'
+        ];
+
+        if (
+            count($parts) !== 2 ||
+            !in_array($parts[0], $allowedPrefixes, true)
+        ) {
+            throw new DomainException('Invalid image format.');
+        }
+
+        $bytes = base64_decode($parts[1], true);
+
+        if ($bytes === false || strlen($bytes) > $maxSize) {
+            throw new DomainException('Invalid image or image larger than 5 MB.');
+        }
+
+        $imageInfo = @getimagesizefromstring($bytes);
+
+        if (
+            !$imageInfo ||
+            $parts[0] !== 'data:' . $imageInfo['mime'] . ';base64'
+        ) {
+            throw new DomainException('Invalid image data.');
+        }
+
+        return;
+    }
+
+    $validUrl = filter_var($photo, FILTER_VALIDATE_URL);
+    $validScheme = in_array(
+        parse_url($photo, PHP_URL_SCHEME),
+        ['http', 'https'],
+        true
+    );
+
+    if (!$validUrl || !$validScheme || strlen($photo) > 2048) {
+        throw new DomainException(
+            'Use a valid HTTP(S) image URL or leave it blank.'
+        );
+    }
+}
+
+function saveRecipeForm($form, $user, $edit = false, $photoFile = null) {
     global $db;
 
     $title = trim($form['recipeTitle'] ?? '');
@@ -107,15 +205,6 @@ function saveRecipeForm($form, $user, $edit = false) {
         $prepTime === false || $prepTime < 0
     ) {
         throw new DomainException('Enter a title, instructions, difficulty and valid prep time.');
-    }
-
-    if ($photo !== '') {
-        $validUrl = filter_var($photo, FILTER_VALIDATE_URL);
-        $validScheme = in_array(parse_url($photo, PHP_URL_SCHEME), ['http', 'https'], true);
-
-        if (!$validUrl || !$validScheme || strlen($photo) > 255) {
-            throw new DomainException('Use a valid HTTP(S) image URL or leave it blank.');
-        }
     }
 
     $ingredients = [];
@@ -142,6 +231,20 @@ function saveRecipeForm($form, $user, $edit = false) {
         throw new DomainException('Add at least one ingredient.');
     }
 
+    $removePhoto = !empty($form['removePhoto']);
+
+    if ($removePhoto) {
+        $photo = '';
+    } else {
+        $newPhoto = uploadedPhoto($photoFile);
+
+        if ($newPhoto !== null) {
+            $photo = $newPhoto;
+        }
+
+        validatePhotoValue($photo);
+    }
+
     $db->beginTransaction();
 
     try {
@@ -156,7 +259,25 @@ function saveRecipeForm($form, $user, $edit = false) {
                 throw new DomainException('Not your recipe.');
             }
 
-            updateRecipe($title, $user, 0, $photo ?: null, $instructions, $difficulty, $prepTime);
+            $oldPhoto = $lockedRecipes[0]['photo'] ?? '';
+
+            if (
+                $photo === '' &&
+                !$removePhoto &&
+                str_starts_with($oldPhoto, 'data:image/')
+            ) {
+                $photo = $oldPhoto;
+            }
+
+            updateRecipe(
+                $title,
+                $user,
+                $lockedRecipes[0]['clicks'],
+                $photo ?: null,
+                $instructions,
+                $difficulty,
+                $prepTime
+            );
 
             $relatedTables = ['Contains', 'RecipeCuisine', 'RecipeKeyword', 'RecipeMealCategory'];
             foreach ($relatedTables as $table) {

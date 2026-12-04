@@ -83,7 +83,7 @@ if ($ready && $_SERVER['REQUEST_METHOD'] === 'POST') {
             go('feed');
         }
 
-        
+
         if (!$user) {
             throw new DomainException('Sign in first.');
         }
@@ -122,14 +122,14 @@ if ($ready && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 go('mine');
 
             case 'create':
-                $recipeTitle = saveRecipeForm($_POST, $user);
+                $recipeTitle = saveRecipeForm($_POST, $user, false, $_FILES['photoFile'] ?? null);
                 go('mine');
 
             case 'edit':
                 if ($recipeTitle !== ($_POST['recipeTitle'] ?? '')) {
                     throw new DomainException('Recipe title cannot change.');
                 }
-                $recipeTitle = saveRecipeForm($_POST, $user, true);
+                $recipeTitle = saveRecipeForm($_POST, $user, true, $_FILES['photoFile'] ?? null);
                 go('mine');
 
             case 'delete':
@@ -301,12 +301,24 @@ if ($ready && $user) {
 
 // Photo (or a fallback)
 function photo($recipe) {
-    $photoUrl = $recipe['photo'] ?? '';
-    if (filter_var($photoUrl, FILTER_VALIDATE_URL) && in_array(parse_url($photoUrl, PHP_URL_SCHEME), ['http', 'https'])) {
-        return '<img class="cover" src="' . h($photoUrl) . '" alt="' . h($recipe['recipeTitle']) . '" onerror="this.hidden=true">';
+    $photoValue = $recipe['photo'] ?? '';
+    $fallback = '<div class="placeholder">✳ <span>From the PlateShare kitchen</span></div>';
+
+    if ($photoValue === '') {
+        return $fallback;
     }
-    return '<div class="placeholder">✳ <span>From the PlateShare kitchen</span></div>';
+
+    try {
+        validatePhotoValue($photoValue);
+    } catch (DomainException $e) {
+        return $fallback;
+    }
+
+    return '<img class="cover" src="' . h($photoValue) . '" alt="' .
+        h($recipe['recipeTitle']) . '" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'\'">' .
+        '<div class="placeholder" style="display:none">✳ <span>From the PlateShare kitchen</span></div>';
 }
+
 ?>
 
 <!doctype html>
@@ -447,47 +459,87 @@ function photo($recipe) {
                 <?php endif; ?>
             <?php elseif ($page === 'create' || ($page === 'edit' && $recipe)): ?>
                 <!-- Create and edit recipe form -->
+                 <?php
+                // Keep submitted values when save fails so you don't have to retype everything
+                $oldInput = [];
+
+                if (
+                    $error !== '' &&
+                    $_SERVER['REQUEST_METHOD'] === 'POST' &&
+                    ($_POST['action'] ?? '') === $page
+                ) {
+                    $oldInput = $_POST;
+                }
+                ?>
                 <h1><?= $page === 'edit' ? 'Edit recipe' : 'Create a recipe' ?></h1>
                 <p class="muted">Share something delicious with the community.</p>
-                <form method="post" class="panel stack editor">
+                <form method="post" enctype="multipart/form-data" class="panel stack editor">
                     <?= action($page === 'edit' ? 'edit' : 'create', $title) ?>
                     <label>
                         Recipe title
-                        <input name="recipeTitle" required maxlength="150" value="<?= h($recipe['recipeTitle'] ?? '') ?>" <?= $page === 'edit' ? 'readonly' : '' ?>>
+                        <input name="recipeTitle" required maxlength="150" value="<?= h($oldInput['recipeTitle'] ?? $recipe['recipeTitle'] ?? '') ?>" <?= $page === 'edit' ? 'readonly' : '' ?>>
                     </label>
                     <div class="two">
                         <label>
                             Difficulty
                             <select name="difficultyLevel">
                                 <?php foreach (['Easy', 'Medium', 'Hard'] as $value): ?>
-                                    <option <?= ($recipe['difficultyLevel'] ?? '') === $value ? 'selected' : '' ?>><?= $value ?></option>
+                                    <option <?= ($oldInput['difficultyLevel'] ?? $recipe['difficultyLevel'] ?? '') === $value ? 'selected' : '' ?>>
+                                        <?= $value ?>
+                                    </option>
                                 <?php endforeach; ?>
                             </select>
                         </label>
                         <label>
                             Prep time (minutes)
-                            <input type="number" name="prepTime" min="0" required value="<?= h($recipe['prepTime'] ?? '') ?>">
+                            <input type="number"
+                                name="prepTime"
+                                min="0"
+                                required
+                                value="<?= h($oldInput['prepTime'] ?? $recipe['prepTime'] ?? '') ?>">
                         </label>
                     </div>
                     <label>
-                        Photo URL (optional)
-                        <input type="url" name="photo" maxlength="255" value="<?= h($recipe['photo'] ?? '') ?>">
+                        Upload a photo (optional, JPG/PNG/WebP)
+                        <input type="file" name="photoFile" accept="image/jpeg,image/png,image/webp">
                     </label>
+                    <label>
+                        Or enter a direct image URL (optional)
+                        <?php $existingPhoto = $recipe['photo'] ?? ''; ?>
+                        <input type="url" name="photo" maxlength="255"
+                               value="<?= h(str_starts_with($existingPhoto, 'data:image/') ? '' : $existingPhoto) ?>">
+                    </label>
+                    <?php if ($page === 'edit' && $existingPhoto !== ''): ?>
+                        <?= photo($recipe) ?>
+                        <label>
+                            <input type="checkbox" name="removePhoto" value="1">
+                            Remove current photo
+                        </label>
+                    <?php endif; ?>
                     <div class="two">
                         <?php foreach (['cuisine' => $cuisine, 'meal' => $meal, 'keyword' => $keyword] as $key => $values): ?>
                             <label>
                                 <?= ucfirst($key) ?> (comma separated)
-                                <input name="<?= $key ?>" value="<?= h(implode(', ', $values)) ?>">
+
+                                <input name="<?= $key ?>"
+                                    value="<?= h($oldInput[$key] ?? implode(', ', $values)) ?>">
                             </label>
                         <?php endforeach; ?>
                     </div>
                     <label>
                         Ingredients — one per line, name | amount
-                        <textarea name="ingredients" rows="6" required placeholder="flour | 2 cups&#10;eggs | 2"><?= h(implode("\n", array_map(fn($i) => $i['ingredientName'] . ' | ' . $i['amount'], $ingredients))) ?></textarea>
+
+                        <textarea name="ingredients"
+                                rows="6"
+                                required
+                                placeholder="flour | 2 cups&#10;eggs | 2"><?= h($oldInput['ingredients'] ?? implode("\n", array_map(fn($i) => $i['ingredientName'] . ' | ' . $i['amount'], $ingredients))) ?></textarea>
                     </label>
                     <label>
                         Instructions
-                        <textarea name="recipeText" rows="8" required><?= h($recipe['recipeText'] ?? '') ?></textarea>
+
+                        <textarea name="recipeText"
+                                rows="8"
+                                required><?= h($oldInput['recipeText'] ?? $recipe['recipeText'] ?? '') ?></textarea>
                     </label>
                     <button>Save recipe</button>
                     <a href="?page=mine">Cancel</a>

@@ -382,22 +382,15 @@ function deleteRecipe($recipeTitle, $username) //includes username for security 
     //the ":" means there is a template/fill in the blank
     $query = "DELETE FROM Recipe WHERE recipeTitle = :recipeTitle AND username = :username";
 
-    try {
-        $statement = $db->prepare($query); //compiles the query with the template
-        //fill in the blanks
-        $statement->bindValue(':recipeTitle', $recipeTitle);
-        $statement->bindValue(':usename', $username);
+    $statement = $db->prepare($query); //compiles the query with the template
+    //fill in the blanks
+    $statement->bindValue(':recipeTitle', $recipeTitle);
+    $statement->bindValue(':username', $username);
 
-        $statement->execute(); //run the query against the db
+    $statement->execute(); //run the query against the db
 
-        $statement->closeCursor(); //release hold to avoid future conflicts and use the same instance of db later
-    }
-    catch (PDOException $e) {
-        throw $e;
-    }
-    catch (Exception $e) {
-        throw $e;
-    }
+    $statement->closeCursor(); //release hold to avoid future conflicts and use the same instance of db later
+
 }
 
 function getRecipeByUser($username)
